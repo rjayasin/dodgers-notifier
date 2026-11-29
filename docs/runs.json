@@ -1,7 +1,17 @@
 {
-  "generated_at": "2026-11-28T21:27:33Z",
+  "generated_at": "2026-11-29T21:30:19Z",
   "repo": "rjayasin/dodgers-notifier",
   "runs": [
+    {
+      "id": 46191670935,
+      "name": "Dodgers Daily Check",
+      "run_number": 236,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "success",
+      "run_started_at": "2026-11-28T21:27:23Z",
+      "updated_at": "2026-11-28T21:27:38Z"
+    },
     {
       "id": 46076524177,
       "name": "Dodgers Daily Check",
