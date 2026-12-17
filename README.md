@@ -177,6 +177,8 @@ The dashed **scheduled** line follows daylight saving. The crons are fixed in UT
 
 Pages deploys on any push touching `docs/**`, and also when **either** cron workflow completes — a push made with a workflow's `GITHUB_TOKEN` deliberately does not trigger `push` workflows, so the daily commit and the Sunday one both need that second trigger to reach the site.
 
+The deploy is split into a `build` job (upload) and a `deploy` job, and the deploy step retries twice — after a minute, then three more — before failing the run. Every failure this workflow has had was transient on GitHub's side: either `deploy-pages` asked for the artifact a fraction of a second after it was uploaded and got "Found 0 artifact(s)", or Pages answered "Deployment failed, try again later". Pages must be set to deploy from **GitHub Actions** (Settings → Pages → Source), not from a branch: a branch source starts its own "pages build and deployment" run on every push to `main`, which races this workflow for the same deployment.
+
 ---
 
 ## Setup
