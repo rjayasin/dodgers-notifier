@@ -19,16 +19,21 @@ permissions:
   pages: write
   id-token: write
 
+# Let a deploy that has started finish rather than cancel it: a Pages deployment
+# cut off mid-flight can leave the next one failing with "try again later".
+# A newer run still queues behind it and deploys the latest main afterwards.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  # Upload and deploy are separate jobs, as in GitHub's own Pages starter
+  # workflow. In one job, deploy-pages asked for the artifact a few hundred
+  # milliseconds after upload-pages-artifact finalized it and was sometimes
+  # told "Found 0 artifact(s)": the artifact listing hadn't caught up yet.
+  # The hand-off between jobs gives it time to.
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,5 +47,37 @@ jobs:
         with:
           path: docs/
 
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url || steps.retry1.outputs.page_url || steps.retry2.outputs.page_url }}
+    steps:
+      # Both ways this has failed (the artifact not listed yet, and Pages
+      # answering "Deployment failed, try again later") are transient on
+      # GitHub's side and gone a minute later, so try again before failing the
+      # run. deploy-pages cancels its own deployment when it fails, so a retry
+      # starts clean.
       - id: deploy
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+
+      - name: Wait before retrying
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+
+      - id: retry1
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+
+      - name: Wait before the last retry
+        if: steps.retry1.outcome == 'failure'
+        run: sleep 180
+
+      # The last attempt is not continue-on-error, so a real outage still
+      # fails the run instead of passing silently.
+      - id: retry2
+        if: steps.retry1.outcome == 'failure'
         uses: actions/deploy-pages@v5
