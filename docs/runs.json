@@ -1,7 +1,27 @@
 {
-  "generated_at": "2026-12-20T18:03:59Z",
+  "generated_at": "2026-12-21T21:53:53Z",
   "repo": "rjayasin/dodgers-notifier",
   "runs": [
+    {
+      "id": 50710421044,
+      "name": "Dodgers Weekly Schedule",
+      "run_number": 42,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "success",
+      "run_started_at": "2026-12-21T01:53:14Z",
+      "updated_at": "2026-12-21T01:53:28Z"
+    },
+    {
+      "id": 50660573930,
+      "name": "Dodgers Daily Check",
+      "run_number": 257,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "success",
+      "run_started_at": "2026-12-20T18:03:47Z",
+      "updated_at": "2026-12-20T18:04:04Z"
+    },
     {
       "id": 50520510393,
       "name": "Dodgers Daily Check",
