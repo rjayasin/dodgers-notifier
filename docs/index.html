@@ -441,7 +441,16 @@
       color: #e6edf3;
     }
 
+    /* Sideways drags scrub the chart; vertical ones still scroll the page. The
+       dots ignore the pointer because neighbours overlap: the chart picks the
+       nearest one itself. They stay reachable by keyboard. */
+    .scrub { touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+    .scrub .point { pointer-events: none; }
+    .scrub-guide { stroke: #8b949e; stroke-width: 1; pointer-events: none; }
+    .scrub-ring { fill: none; stroke: #f0f6fc; stroke-width: 2.5; pointer-events: none; }
+
     .tip-title { font-weight: 600; }
+    .tip-late { color: #e3b341; font-weight: 600; }
     .tip-meta { color: #8b949e; }
     .tip-meta .mono { color: #adbac7; }
   </style>
@@ -550,6 +559,7 @@
   // Matches the cron in .github/workflows/weekly_schedule.yml ('0 23 * * 0' UTC).
   const WEEKLY_CRON_UTC_HOUR = 23;
   const WEEKLY_CRON_UTC_MINUTE = 0;
+  const WEEKLY_CRON_UTC_DAY = 0;  // Sunday
 
   function fmtTimeOfDay(iso) {
     if (!iso) return '—';
@@ -826,6 +836,7 @@
 
   // Pinned to the element, for keyboard focus: there is no cursor to follow.
   function showTipFor(el, html) {
+    hideTip();
     chartTip.innerHTML = html;
     chartTip.hidden = false;
     tipAnchor = el;
@@ -837,9 +848,24 @@
     placeTip(r.left + r.width / 2, r.bottom);
   }
 
+  // Set while a chart is being scrubbed: removes its guide and selection.
+  let clearScrub = null;
+
   function hideTip() {
     chartTip.hidden = true;
     tipAnchor = null;
+    if (clearScrub) clearScrub();
+    clearScrub = null;
+  }
+
+  // Centred above a fingertip, which would otherwise cover the popover.
+  function placeTipAbove(x, y) {
+    const GAP = 14, FINGER = 28;
+    const r = chartTip.getBoundingClientRect();
+    const left = Math.min(x - r.width / 2, window.innerWidth - r.width - GAP);
+    const above = y - r.height - FINGER;
+    chartTip.style.left = `${Math.max(GAP, left)}px`;
+    chartTip.style.top = `${above >= GAP ? above : y + FINGER}px`;
   }
 
   // The popover sits in viewport coordinates, so scrolling would strand it away
@@ -861,6 +887,125 @@
       + `<div class="tip-meta">${esc(time)} · ${esc(run.conclusion || run.status)}</div>`
       + `<div class="tip-meta">${esc(run.name)} <span class="mono">#${esc(run.run_number)}</span></div>`;
   }
+
+  // The cron firing a run answers: the latest one before it started. GitHub
+  // starts these hours late, sometimes past midnight, so the run's own calendar
+  // day is not always the day it was due. `cronUtcDay` is null for a daily cron.
+  function scheduledFor(run, { cronUtcHour, cronUtcMinute, cronUtcDay = null }) {
+    const started = new Date(run.run_started_at || run.updated_at);
+    const due = new Date(started);
+    due.setUTCHours(cronUtcHour, cronUtcMinute, 0, 0);
+    while (due > started || (cronUtcDay !== null && due.getUTCDay() !== cronUtcDay)) {
+      due.setUTCDate(due.getUTCDate() - 1);
+    }
+    return due;
+  }
+
+  // Real clock times on both rows, each with its own zone, so the delay reads
+  // true whatever daylight-saving adjustment the dot's height carries.
+  function scrubTipHtml(run, date, due) {
+    const sameDay = date.toDateString() === due.toDateString();
+    const time = d => d.toLocaleTimeString(undefined, {
+      ...(sameDay ? {} : { weekday: 'short' }),
+      hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+    });
+    const day = date.toLocaleDateString(undefined,
+      { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+    // Whole minutes on both sides, so the delay matches the times shown.
+    const late = Math.floor(date / 60000) - Math.floor(due / 60000);
+    const h = Math.floor(late / 60), m = late % 60;
+    return `<div class="tip-title">${esc(day)}</div>`
+      + `<div class="tip-meta">${esc(run.name)} <span class="mono">#${esc(run.run_number)}</span> · ${esc(run.conclusion || run.status)}</div>`
+      + `<div class="tip-meta">Scheduled ${esc(time(due))}</div>`
+      + `<div class="tip-meta">Completed ${esc(time(date))}</div>`
+      + `<div class="tip-late">${h ? `${h}h ` : ''}${m}m after schedule</div>`;
+  }
+
+  // Sweep a mouse or finger anywhere over a chart to read the nearest run.
+  // `points` carry x and y in viewBox units, their popover html, and the run.
+  function attachScrub(svg, points, top, bottom) {
+    const make = (tag, cls) => {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      el.setAttribute('class', cls);
+      el.style.display = 'none';
+      svg.appendChild(el);
+      return el;
+    };
+    const guide = make('line', 'scrub-guide');
+    guide.setAttribute('y1', top);
+    guide.setAttribute('y2', bottom);
+    const ring = make('circle', 'scrub-ring');
+    ring.setAttribute('r', 5);
+    svg.classList.add('scrub');
+
+    let selected = null;
+    let press = null;
+
+    const clear = () => {
+      selected = null;
+      guide.style.display = ring.style.display = 'none';
+      svg.style.cursor = '';
+    };
+
+    // A dot under the pointer wins; otherwise the nearest day does, so the
+    // sweep works at any height. `onDot` says which it was.
+    const pick = e => {
+      const at = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+      const pxPerUnit = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+      const reach = e.pointerType === 'touch' ? 16 / pxPerUnit : 9;
+      const dist = p => Math.hypot(p.x - at.x, p.y - at.y);
+      const nearest = points.reduce((a, b) => (dist(b) < dist(a) ? b : a));
+      if (dist(nearest) <= reach) return { point: nearest, onDot: true };
+      const dx = p => Math.abs(p.x - at.x);
+      const byDay = points.reduce((a, b) =>
+        (dx(b) < dx(a) || (dx(b) === dx(a) && dist(b) < dist(a)) ? b : a));
+      return { point: byDay, onDot: false };
+    };
+
+    const scrub = e => {
+      const { point, onDot } = pick(e);
+      if (clearScrub !== clear) hideTip();
+      clearScrub = clear;
+      selected = point;
+      guide.setAttribute('x1', point.x);
+      guide.setAttribute('x2', point.x);
+      ring.setAttribute('cx', point.x);
+      ring.setAttribute('cy', point.y);
+      guide.style.display = ring.style.display = '';
+      svg.style.cursor = onDot ? 'pointer' : 'crosshair';
+      showTip(point.html, e.clientX, e.clientY);
+      if (e.pointerType === 'touch') placeTipAbove(e.clientX, e.clientY);
+    };
+
+    // Assigned, not added, so drawing the chart again replaces them.
+    svg.onpointerdown = e => {
+      const { point, onDot } = pick(e);
+      // A finger has no hover, so its first tap reads a run and a second tap on
+      // the same dot opens it. A mouse has already read it.
+      const opens = onDot && (e.pointerType !== 'touch' || selected === point);
+      press = { x: e.clientX, y: e.clientY, point, opens };
+      scrub(e);
+    };
+    svg.onpointermove = e => {
+      if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) press.opens = false;
+      scrub(e);
+    };
+    svg.onclick = e => {
+      // Keyboard and assistive-tech clicks land on a dot, which opens itself.
+      if (e.target.classList.contains('point')) return;
+      if (press && press.opens && press.point.run.html_url) {
+        window.open(press.point.run.html_url, '_blank', 'noopener');
+      }
+      press = null;
+    };
+    // Lifting a finger keeps the reading up; a tap elsewhere or a scroll ends it.
+    svg.onpointerleave = e => { if (e.pointerType !== 'touch') hideTip(); };
+    svg.onpointercancel = () => { press = null; hideTip(); };
+  }
+
+  document.addEventListener('pointerdown', e => {
+    if (clearScrub && !e.target.closest('.scrub')) hideTip();
+  });
 
   // Show `html` on hover, and — when the element stands for a single run — open
   // that run on click. Dots become real links: focusable, and Enter activates.
@@ -913,7 +1058,7 @@
   // Popover line for a shifted dot, whose height isn't its real clock time.
   function shiftedNote(shifted, plottedAt) {
     return shifted
-      ? `<div class="tip-meta">plotted at <span class="mono">${plottedAt}</span> to adjust for daylight saving</div>`
+      ? `<div class="tip-meta">dot drawn at <span class="mono">${plottedAt}</span> to adjust for daylight saving</div>`
       : '';
   }
 
@@ -1075,15 +1220,23 @@
     svg.appendChild(schedLabel);
 
     // Points
-    for (const p of points) {
+    const scrubPoints = points.map(p => ({
+      x: xFor(p.dayKey),
+      y: yFor(p.minutes),
+      run: p.run,
+      html: scrubTipHtml(p.run, p.date, scheduledFor(p.run, opts))
+        + shiftedNote(p.shifted, fmtMins(p.minutes)),
+    }));
+    for (const p of scrubPoints) {
       const c = document.createElementNS(SVG_NS, 'circle');
-      c.setAttribute('cx', xFor(p.dayKey));
-      c.setAttribute('cy', yFor(p.minutes));
+      c.setAttribute('cx', p.x);
+      c.setAttribute('cy', p.y);
       c.setAttribute('r', 4);
       c.setAttribute('class', p.run.conclusion === 'success' ? 'point' : 'point point-fail');
-      attachTip(c, runTipHtml(p.run, p.date) + shiftedNote(p.shifted, fmtMins(p.minutes)), p.run);
+      attachTip(c, p.html, p.run);
       svg.appendChild(c);
     }
+    attachScrub(svg, scrubPoints, PAD.top, H - PAD.bottom);
   }
 
   function renderDeployBoxPlot(runs) {
@@ -1336,6 +1489,7 @@
       wrapId: 'chart-wrap-weekly',
       cronUtcHour: WEEKLY_CRON_UTC_HOUR,
       cronUtcMinute: WEEKLY_CRON_UTC_MINUTE,
+      cronUtcDay: WEEKLY_CRON_UTC_DAY,
       emptyLabel: 'Weekly Schedule',
     });
     renderDeployBoxPlot(runs);
